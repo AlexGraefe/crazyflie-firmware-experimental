@@ -267,6 +267,15 @@ typedef struct {
   uint16_t onPeriodPWMRatioBat;
 } MotorHealthTestDef;
 
+typedef struct {
+  float Kp;
+  float Ki;
+  float Kd;
+  float counter;
+  float integral[4];
+  float lastError[4];
+} motor_pid_t;
+
 /**
  * Motor mapping configurations
  */

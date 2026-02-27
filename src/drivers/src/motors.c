@@ -134,6 +134,9 @@ static bool isInit = false;
 static uint64_t lastCycleTime;
 static uint32_t cycleTime;
 
+static uint8_t enable_pid = 0;
+static motor_pid_t motorPID = {.Kp = 1.0f, .Ki = 0.1f, .Kd = 0.0f, .counter=0, .integral = {0}, .lastError = {0}};
+
 
 /* Private functions */
 
@@ -318,6 +321,14 @@ void motorsInit(const MotorPerifDef** motorMapSelect)
 
 #ifdef CONFIG_MOTORS_ESC_PROTOCOL_DSHOT
   motorsDshotSetup();
+  
+  // init PID
+  for (i = 0; i < 4; i++)
+  {
+    motorPID.integral[i] = 0.0f;
+    motorPID.lastError[i] = 0.0f;
+  }
+
 #else
   // Start the timers
   for (i = 0; i < NBR_OF_MOTORS; i++)
@@ -327,6 +338,7 @@ void motorsInit(const MotorPerifDef** motorMapSelect)
   // Output zero power
   motorsStop();
 #endif
+
 
   isInit = true;
 }
@@ -442,6 +454,7 @@ static void motorsDshotSetup()
   NVIC_InitStructure.NVIC_IRQChannelSubPriority = 0;
   NVIC_InitStructure.NVIC_IRQChannelCmd = ENABLE;
   NVIC_Init(&NVIC_InitStructure);
+
 }
 
 static void motorsDshotOutputSetup(int id)
@@ -738,6 +751,34 @@ void motorsSetRatio(uint32_t id, uint16_t ithrust)
     if (motorMap[id]->drvType == BRUSHLESS)
     {
 #ifdef CONFIG_MOTORS_ESC_PROTOCOL_DSHOT
+      // when the motor is not tunring, the measurement signal is wrong.
+      // we thus pass the pwm right through in this case.
+      if (motorRPMs[id] != UINT16_MAX && enable_pid) {
+        float setpoint = motor_ratios[id] / (65535.0f);
+        float control_error = setpoint - (motorRPMs[id] / (2.9e3f / (2 * 3.1415926535f) * 60.0f));
+        
+        // I part
+        motorPID.integral[id] += control_error;
+
+        // D part
+        float de = control_error - motorPID.lastError[id];
+        motorPID.lastError[id] = control_error;
+        
+        float u_f = motorPID.Kp * control_error + motorPID.Ki * motorPID.integral[id] + motorPID.Kd * de;
+
+        // anti windup
+        if (u_f > 1.0f) {
+          u_f = 1.0f;
+          motorPID.integral[id] = (1.0f - motorPID.Kp * control_error - motorPID.Kd * de) / motorPID.Ki;
+        } else if (u_f < 0.0f) {
+          u_f = 0.0f;
+          motorPID.integral[id] = (0.0f - motorPID.Kp * control_error - motorPID.Kd * de) / motorPID.Ki;
+        }
+
+        uint16_t u = (uint16_t) (u_f * 65535.0f);
+        ratio = u;
+      }
+
       // Prepare DSHOT, firing it will be done synchronously with motorsBurstDshot.
       motorsPrepareDshot(id, ratio);
 #else
@@ -1052,6 +1093,33 @@ PARAM_ADD_CORE(PARAM_UINT16, m4, &motorPowerSet[3])
 PARAM_GROUP_STOP(motorPowerSet)
 
 /**
+ * PID controller parameters for motor speed control.
+ */
+PARAM_GROUP_START(motorPID)
+
+/**
+ * @brief enable pid
+ */
+PARAM_ADD_CORE(PARAM_UINT8, enable, &enable_pid)
+
+/**
+ * @brief PID proportional gain
+ */
+PARAM_ADD_CORE(PARAM_FLOAT, Kp, &motorPID.Kp)
+
+/**
+ * @brief PID integral gain
+ */
+PARAM_ADD_CORE(PARAM_FLOAT, Ki, &motorPID.Ki)
+
+/**
+ * @brief PID derivative gain
+ */
+PARAM_ADD_CORE(PARAM_FLOAT, Kd, &motorPID.Kd)
+
+PARAM_GROUP_STOP(motorPID)
+
+/**
  * Motor output related log variables.
  */
 LOG_GROUP_START(motor)
@@ -1071,6 +1139,23 @@ LOG_ADD_CORE(LOG_UINT16, m3, &motor_ratios[MOTOR_M3])
  * @brief Motor power (PWM value) for M4 [0 - UINT16_MAX]
  */
 LOG_ADD_CORE(LOG_UINT16, m4, &motor_ratios[MOTOR_M4])
+
+/**
+ * @brief PID integral part for M1
+ */
+LOG_ADD_CORE(LOG_FLOAT, m1_pid_integral, &motorPID.integral[MOTOR_M1])
+/**
+ * @brief PID integral part for M2
+ */
+LOG_ADD_CORE(LOG_FLOAT, m2_pid_integral, &motorPID.integral[MOTOR_M2])
+/**
+ * @brief PID integral part for M3
+ */
+LOG_ADD_CORE(LOG_FLOAT, m3_pid_integral, &motorPID.integral[MOTOR_M3])
+/**
+ * @brief PID integral part for M4
+ */
+LOG_ADD_CORE(LOG_FLOAT, m4_pid_integral, &motorPID.integral[MOTOR_M4])
 
 #ifdef CONFIG_MOTORS_ESC_PROTOCOL_DSHOT_BIDIRECTIONAL
 /**
